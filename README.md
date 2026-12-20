@@ -1,90 +1,191 @@
 <div align="center">
 
-# ⛏️ Ore Grade Prediction
+# Ore Grade Prediction
 
-**Estimating the ore grade of rock samples from their chemistry, density, depth and rock type — a complete, reproducible scikit-learn workflow.**
+**Supervised regression that estimates the ore grade of rock samples from field measurements, to decide which samples justify a laboratory assay.**
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-1.4%2B-F7931E?logo=scikitlearn&logoColor=white)
-![pandas](https://img.shields.io/badge/pandas-2-150458?logo=pandas&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-3%20passing-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-blue)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![scikit-learn](https://img.shields.io/badge/scikit--learn-1.4%2B-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
+[![pandas](https://img.shields.io/badge/pandas-2-150458?style=flat-square&logo=pandas&logoColor=white)](https://pandas.pydata.org/)
+[![Test R2](https://img.shields.io/badge/test%20R%C2%B2-0.77-2EA44F?style=flat-square)](#results)
+[![Test MAE](https://img.shields.io/badge/test%20MAE-0.80-2EA44F?style=flat-square)](#results)
+[![Tests](https://img.shields.io/badge/tests-3%20passing-2EA44F?style=flat-square)](#testing)
+[![License](https://img.shields.io/badge/license-MIT-0A66C2?style=flat-square)](LICENSE)
+
+[Problem](#problem-statement) · [Data](#dataset) · [Methodology](#methodology) · [Results](#results) · [Usage](#usage) · [Next steps](#limitations-and-next-steps)
 
 </div>
 
 ---
 
-## The problem
+## Problem statement
 
-Assaying every rock sample in a laboratory is slow and expensive. If the ore grade (percentage of valuable mineral)
-can be estimated from cheap field measurements, geologists can decide which samples deserve a full assay.
+Laboratory assays are the reference method for measuring ore grade, but they are slow and costly. Field measurements
+(density, oxide chemistry from a portable XRF, sampling depth, lithology) are cheap and immediate. The question this
+project answers is:
 
-**Dataset** — 200 samples ([`data/ore_samples.csv`](data/ore_samples.csv)):
+> Can field measurements predict ore grade accurately enough to prioritise which samples are sent for a full assay?
 
-| Column | Meaning |
+The answer on this dataset is yes: the selected model halves the error of a naive baseline and explains 77 % of the
+variance on samples it never saw.
+
+## Dataset
+
+200 rock samples, one row per sample ([`data/ore_samples.csv`](data/ore_samples.csv)).
+
+| Feature | Type | Unit | Description |
+|---|---|---|---|
+| `rock_type` | categorical | — | Basalt, granite, limestone or schist |
+| `density` | numeric | g/cm³ | Bulk density |
+| `sio2_pct` | numeric | % | Silica content |
+| `fe2o3_pct` | numeric | % | Iron oxide content |
+| `al2o3_pct` | numeric | % | Alumina content |
+| `depth_m` | numeric | m | Sampling depth |
+| **`ore_grade_pct`** | **target** | % | Ore grade measured by assay |
+
+The loader validates the schema and value ranges before any training, and fails with an explicit message when a column
+is missing.
+
+## Methodology
+
+```mermaid
+flowchart TB
+    A[ore_samples.csv] --> B[Schema and range validation]
+    B --> C[Random 80/20 split<br/>seed 42]
+    C --> D[Training set, 160 samples]
+    C --> E[Held-out test set, 40 samples]
+    D --> F[Shared preprocessing pipeline<br/>standardisation and one-hot encoding]
+    F --> G[5-fold cross-validation<br/>four candidate models]
+    G --> H[Model selection on CV MAE]
+    H --> I[Refit on the full training set]
+    I --> J[Single evaluation on the test set]
+    E --> J
+    J --> K[Permutation importance and figures]
+```
+
+| Principle | Implementation |
 |---|---|
-| `rock_type` | basalt, granite, limestone or schist |
-| `density` | g/cm³ |
-| `sio2_pct`, `fe2o3_pct`, `al2o3_pct` | silica, iron oxide and alumina content (%) |
-| `depth_m` | sampling depth (m) |
-| **`ore_grade_pct`** | target — ore grade (%) |
+| No data leakage | Preprocessing lives inside a scikit-learn `Pipeline`, so scalers and encoders are fitted on each training fold only |
+| Honest model selection | Candidates are compared by 5-fold cross-validation on the training set; the test set is used exactly once, after selection |
+| Meaningful reference | Every result is compared with a baseline that always predicts the training mean |
+| Interpretability | Permutation importance is computed on the test set, measuring the error increase when each feature is shuffled |
+| Reproducibility | Fixed seeds for the split, the folds and the ensemble models; metrics are written to `reports/metrics.json` |
 
-## Approach
+### Candidate models
 
-1. **One preprocessing pipeline** for every model: numeric features standardised, rock type one-hot encoded — no leakage between folds.
-2. **Model comparison with 5-fold cross-validation** on the training set (80 %): linear regression, ridge, random forest, gradient boosting.
-3. **Final evaluation on a held-out test set** (20 %) that no model saw during selection, compared with a naive baseline (always predict the mean).
-4. **Permutation importance** on the test set to explain what drives the predictions.
+| Model | Configuration |
+|---|---|
+| Linear regression | Ordinary least squares |
+| Ridge regression | `RidgeCV`, alpha selected among 0.01, 0.1, 1, 10 and 100 |
+| Random forest | 300 trees, minimum 2 samples per leaf |
+| Gradient boosting | 300 trees, learning rate 0.05, depth 3 |
 
 ## Results
 
+### Cross-validation (training set, 5 folds)
+
 | Model | CV MAE | CV R² |
-|---|---|---|
-| **Ridge regression** ✅ | **0.811** | **0.740** |
+|---|---:|---:|
+| **Ridge regression (selected)** | **0.811** | **0.740** |
 | Linear regression | 0.811 | 0.739 |
 | Random forest | 0.870 | 0.706 |
 | Gradient boosting | 0.886 | 0.681 |
 
-**Held-out test set:** MAE **0.80** points of grade, RMSE 0.95, R² **0.77** — half the error of the baseline (MAE 1.61).
+### Held-out test set (40 unseen samples)
+
+| Metric | Ridge regression | Mean baseline | Improvement |
+|---|---:|---:|---:|
+| MAE (grade points) | **0.80** | 1.61 | 50 % lower |
+| RMSE | **0.95** | 1.96 | 52 % lower |
+| R² | **0.77** | 0.00 | — |
 
 <p align="center">
-  <img src="reports/figures/predicted_vs_actual.png" alt="Predicted vs actual ore grade" width="45%">
-  <img src="reports/figures/feature_importance.png" alt="Permutation feature importance" width="52%">
+  <img src="reports/figures/predicted_vs_actual.png" alt="Predicted versus actual ore grade on the test set" width="46%">
+  &nbsp;
+  <img src="reports/figures/feature_importance.png" alt="Permutation feature importance on the test set" width="50%">
 </p>
 
-**Takeaways**
+### Feature importance (increase in test MAE when shuffled)
 
-- The relationship is essentially **linear**: the simple, interpretable ridge model beats the tree ensembles, which overfit a 160-row training set.
-- **Depth** is by far the strongest predictor, followed by **silica** and **iron oxide**; density and rock type add almost nothing.
-- With more samples, the next steps would be interaction terms (depth × chemistry) and prediction intervals to flag uncertain samples for lab assay.
+| Feature | Importance |
+|---|---:|
+| `depth_m` | 0.99 |
+| `sio2_pct` | 0.45 |
+| `fe2o3_pct` | 0.22 |
+| `al2o3_pct` | 0.01 |
+| `density` | 0.00 |
+| `rock_type` | -0.02 |
 
-## Run it
+### Interpretation
+
+- **The signal is essentially linear.** Ridge regression matches or beats the tree ensembles, which overfit a training set of 160 rows. The simpler model is also the more interpretable one.
+- **Depth dominates**, followed by silica and iron oxide. Density and lithology add no measurable information once chemistry and depth are known.
+- **Operational value:** with an average error of 0.8 grade points, the model can rank samples reliably and send only borderline ones for assay.
+
+## Usage
+
+### Installation
 
 ```bash
 git clone https://github.com/christian1-malonga/machine-learning-training.git
 cd machine-learning-training
 pip install -e ".[dev]"
-
-python -m ore_grade.train        # compare models, save models/ore_grade.joblib, write reports/
-python -m ore_grade.predict --rock granite --density 2.7 --sio2 61 --fe2o3 8 --al2o3 12 --depth 190
-# → Predicted ore grade: 10.94 %
-
-pytest                           # data checks, training beats baseline, prediction round-trip
 ```
+
+### Train and evaluate
+
+```bash
+python -m ore_grade.train
+```
+
+Runs cross-validation, selects and refits the best model, evaluates it on the test set, and writes
+`models/ore_grade.joblib`, `reports/metrics.json` and the figures.
+
+### Predict a new sample
+
+```bash
+python -m ore_grade.predict --rock granite --density 2.7 --sio2 61 --fe2o3 8 --al2o3 12 --depth 190
+# Predicted ore grade: 10.94 %
+```
+
+## Testing
+
+```bash
+pytest
+```
+
+| Test | Purpose |
+|---|---|
+| Dataset integrity | Schema, types and value ranges of the shipped dataset |
+| Missing column | The loader fails early with an explicit error |
+| Training run | The selected model beats the baseline and the saved model reloads and predicts |
 
 ## Project structure
 
 ```
-data/ore_samples.csv       dataset
-src/ore_grade/
-├── data.py                loading and validation
-├── models.py              preprocessing + candidate models
-├── train.py               cross-validation, test evaluation, importance, plots
-└── predict.py             command-line prediction
-reports/                   metrics.json and figures (regenerated by train)
-tests/                     pytest suite
+machine-learning-training/
+├── data/ore_samples.csv       Dataset
+├── src/ore_grade/
+│   ├── data.py                Loading and validation
+│   ├── models.py              Preprocessing and candidate models
+│   ├── train.py               Cross-validation, test evaluation, importance, figures
+│   └── predict.py             Command-line prediction
+├── reports/                   metrics.json and figures (regenerated by training)
+├── tests/                     Test suite
+└── pyproject.toml             Package and dependencies
 ```
+
+## Limitations and next steps
+
+- **Sample size.** 200 samples limit model complexity; ensembles should be revisited as data grows.
+- **Uncertainty.** Point predictions are produced today; quantile regression or conformal prediction intervals would flag the samples whose prediction is least certain, which is exactly where an assay pays off.
+- **Feature engineering.** Depth-by-chemistry interaction terms are the most promising next feature set given the importance ranking.
+- **Spatial validation.** If coordinates become available, spatially blocked cross-validation would give a more realistic estimate for new drill sites.
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ## Author
 
-**Christian Malonga** — [@christian1-malonga](https://github.com/christian1-malonga) · [MIT License](LICENSE)
+**Christian Malonga** — AI Engineer · [GitHub](https://github.com/christian1-malonga)
